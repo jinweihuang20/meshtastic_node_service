@@ -1,5 +1,7 @@
+from datetime import date, datetime
 import meshtastic
 import meshtastic.serial_interface
+import meshtastic.tcp_interface
 from pubsub import pub
 import time
 import asyncio
@@ -15,7 +17,9 @@ robot_reply_text = "[台中@西屯東海@LORA_ONLY] 已抄收" # 機器人回覆
 
 # 存儲所有連接的 WebSocket clients
 connected_clients: Set[websockets.WebSocketServerProtocol] = set()
-
+node_position_report_store = {
+    'test_node':[date.today()]
+}
 # 新增: 廣播訊息給所有連接的 WebSocket clients
 async def broadcast_to_websocket(message: dict):
     if not connected_clients:  # 如果沒有連接的客戶端，直接返回
@@ -111,24 +115,42 @@ def onReceive(packet, interface): # you can use this to receive messages
     payload = decoded.get('payload')
     channel = packet.get('channel')
 
-    log_with_websocket(f"from: {from_id} to: {to_id}")
+    log_with_websocket(f"[{port_num}] from: {from_id} to: {to_id}")
     
     # 根據不同的 portnum 處理不同類型的訊息
     if port_num == 'TELEMETRY_APP':
         # 如果是遙測資料，decoded 中應該有 telemetry 欄位
         telemetry = decoded.get('telemetry', {})
         # 處理遙測資料...
-        # print(f"Telemetry data: {telemetry}")
+        #print(f"Telemetry data: {telemetry}")
 
+    elif port_num == 'POSITION_APP':
+        position = decoded.get('position', {})
+        #取得當前時間
+        current_time = datetime.now()
+        if node_position_report_store.get(from_id) is None: 
+            node_position_report_store[from_id] = [current_time]
+        else:
+            node_position_report_store[from_id].append(current_time)
+
+        #比較當前時間與前次時間的差值
+        if len(node_position_report_store[from_id]) > 1:
+            last_time = node_position_report_store[from_id][-2]
+            time_diff = current_time - last_time
+            log_with_websocket(f"Time difference: {time_diff} seconds")
+
+        log_with_websocket(f"Receive position data: {position}")
+        log_with_websocket(f"node_position_report_store: {node_position_report_store}")
+    
     elif port_num == 'TEXT_MESSAGE_APP':
         # 如果是文字訊息，payload 會是文字內容
         try:
             text = payload.decode('utf-8')
-            log_with_websocket(f"Receive text message: {text}")
+            #log_with_websocket(f"Receive text message: {text}")
 
             # 如果訊息是使用者呼叫機器人，且頻道相同，且不是機器人自己發的
             if isUserCallRobot(text) and channel == active_channel and from_id != robot_node_id:
-                log_with_websocket(f"Receive user call robot: {text}")
+                #log_with_websocket(f"Receive user call robot: {text}")
                 handle_user_call_robot(packet, from_id, interface, active_channel)
 
         except:
@@ -166,11 +188,20 @@ async def run_websocket_server_async():
     # 保持 WebSocket server 運行
     await ws_server.wait_closed()
 
+# create_interface: 建立通訊介面
+# mode: serial 或 tcp
+def create_interface(mode: str):
+    if mode == "serial":
+        return meshtastic.serial_interface.SerialInterface()
+    elif mode == "tcp":
+        return meshtastic.tcp_interface.TCPInterface(hostname='meshtastic.local')
+    else:
+        raise ValueError(f"Invalid mode: {mode}")
+
 # main: 主函數
 def main():
     # 連接到 Meshtastic 裝置
-    interface = meshtastic.serial_interface.SerialInterface()
-    
+    interface = create_interface("tcp")
     # 註冊接收訊息的處理函數
     pub.subscribe(onReceive, "meshtastic.receive")
     # 啟動 WebSocket server
@@ -187,7 +218,7 @@ if __name__ == "__main__":
     import sys
 
     # 預設參數
-    active_channel = 5
+    active_channel = 2
     user_call_prefix = "ab"
     robot_reply_text = "[台中@西屯東海@LORA_ONLY] 已抄收"
 
@@ -212,8 +243,8 @@ if __name__ == "__main__":
     prefix_word_to_call_robot = '@' + user_call_prefix
     robot_reply_text = robot_reply_text
 
-    print(f"active_channel: {active_channel}")
-    print(f"prefix_word_to_call_robot: {prefix_word_to_call_robot}")
-    print(f"robot_reply_text: {robot_reply_text}")
+    print(f"@active_channel: {active_channel}")
+    print(f"@prefix_word_to_call_robot: {prefix_word_to_call_robot}")
+    print(f"@robot_reply_text: {robot_reply_text}")
 
     main()
